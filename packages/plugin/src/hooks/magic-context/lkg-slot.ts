@@ -884,16 +884,18 @@ export function noteEntry(sessionId: string, input: MessageLike[]): LkgEntryNote
 }
 
 const LITERAL_ENTRY_FIELD_UNITS = 256;
-const ENTRY_PROOF_BYTES = 144;
+export const ENTRY_PROOF_BYTES = 144;
 const isWellFormed = (String.prototype as { isWellFormed?: () => boolean }).isWellFormed;
 
 export type LkgEntryHash = Pick<typeof Bun.hash, "xxHash3" | "wyhash">;
 
 /** What the cache keeps of a long string: enough to tell the same text again. */
-interface LkgStringProof {
-    length: number;
-    first: bigint;
-    second: bigint;
+export class LkgStringProof {
+    constructor(
+        readonly length: number,
+        readonly first: bigint,
+        readonly second: bigint,
+    ) {}
 }
 
 type LkgEntryField = LkgContentField | LkgStringProof;
@@ -911,14 +913,20 @@ function retainEntryFields(
     hash: LkgEntryHash | null,
 ): LkgEntryField[] {
     if (!hash) return [...fields];
-    return fields.map((field) => {
-        if (typeof field !== "string" || field.length <= LITERAL_ENTRY_FIELD_UNITS) return field;
-        if (!isWellFormed?.call(field)) return field;
-        return { length: field.length, first: hash.xxHash3(field), second: hash.wyhash(field) };
-    });
+    return fields.map((field) =>
+        typeof field === "string" ? retainEntryString(field, hash) : field,
+    );
 }
 
-function matchesEntryProof(
+export function retainEntryString(
+    text: string,
+    hash: LkgEntryHash | null,
+): string | LkgStringProof {
+    if (!hash || text.length <= LITERAL_ENTRY_FIELD_UNITS || !isWellFormed?.call(text)) return text;
+    return new LkgStringProof(text.length, hash.xxHash3(text), hash.wyhash(text));
+}
+
+export function matchesEntryProof(
     prior: LkgEntryField | undefined,
     text: string,
     hash: LkgEntryHash | null,
