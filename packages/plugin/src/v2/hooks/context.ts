@@ -5464,6 +5464,7 @@ async function setupContext(
                     servedLegacyCarriers.set(draft.sessionID, pass.legacyCarrier);
                 returned = true;
             } finally {
+                endSystemDateRequest(historyRefreshSessions, draft.sessionID, draft);
                 admissionRebuildPasses.delete(draft.sessionID);
                 nativeFoldReplay?.cancelLegacyUpgrade(draft.sessionID);
                 nativeFoldReplay?.cancelEditedAdmission(draft.sessionID);
@@ -5786,6 +5787,7 @@ import {
 } from "../../hooks/magic-context/pending-materialization";
 import {
     bindSystemDateOutput,
+    endSystemDateRequest,
     bindSystemDateRequestIdentity,
     registerSystemDateRefresh,
 } from "../../hooks/magic-context/system-date-refresh";
