@@ -20,6 +20,8 @@ import {
     clearCtxReduceAvailability,
     resolveCtxReduceAvailabilityFromMessages,
 } from "./ctx-reduce-availability";
+import * as eventResolvers from "./event-resolvers";
+import { estimateFinalWireInputTokens } from "./final-wire-token-estimate";
 import * as hostServedRows from "./host-served-rows";
 import * as injection from "./inject-compartments";
 import { closeReadOnlySessionDb } from "./read-session-db";
@@ -64,7 +66,10 @@ function session(
     recordToolDefinition(model.providerID, model.modelID, undefined, "read", "Read a file", {
         type: "object",
     });
-    const usage = new Map<string, { usage: Usage; updatedAt: number; hasUsageTokens: boolean }>();
+    const usage = new Map<
+        string,
+        { usage: Usage; updatedAt: number; hasUsageTokens: boolean; sourceMessageId?: string }
+    >();
     const control = { decision: "defer" as "execute" | "defer" };
     const transform = createTransform({
         db,
@@ -131,13 +136,23 @@ function session(
         control,
         user,
         step,
-        setUsage(percentage: number) {
+        setUsage(percentage: number, sourceMessageId?: string) {
             now += 5_000;
             usage.set(sessionId, {
                 usage: { percentage, inputTokens: Math.round(160 * percentage) },
                 updatedAt: now,
                 hasUsageTokens: true,
+                sourceMessageId,
             });
+        },
+        keepOnlySavedUsage() {
+            const reading = usage.get(sessionId)!;
+            updateSessionMeta(db, sessionId, {
+                lastInputTokens: reading.usage.inputTokens,
+                lastContextPercentage: reading.usage.percentage,
+                lastResponseTime: reading.updatedAt,
+            });
+            usage.clear();
         },
         cleanup() {
             clock.mockRestore();
@@ -253,6 +268,105 @@ it("a thinking session that is not held takes no copy of its input", async () =>
         }
         expect(clones).toHaveBeenCalledTimes(0);
     } finally {
+        clones.mockRestore();
+        s.cleanup();
+    }
+}, 30_000);
+
+const deferredFitModel = { providerID: "anthropic", modelID: "claude-opus-5-5" };
+const deferredFitWindow = 16_000;
+const measuredFinalWire = /transform: final-wire telemetry estimate=\d/;
+
+function finalSize(messages: MessageLike[]) {
+    return estimateFinalWireInputTokens({
+        messages,
+        systemPromptTokens: 100,
+        toolDefinitionTokens: 100,
+        ...deferredFitModel,
+    }).tokens;
+}
+
+for (const item of [
+    "tool output",
+    "signed reasoning",
+    "tool output without a source ID",
+] as const) {
+    it(`a held defer pass with a successful copy retries for new ${item}`, async () => {
+        const s = session(item.replaceAll(" ", "-"), deferredFitModel);
+        const limit = spyOn(eventResolvers, "resolveTrustedContextLimit").mockReturnValue(
+            deferredFitWindow,
+        );
+        const copies: boolean[] = [];
+        observeSignedThinkingFitSnapshotForTests((value) => copies.push(value.snapshot !== null));
+        const logs = spyOn(logger, "sessionLog");
+        try {
+            const measured = s.step({ heavy: true, output: "Small result" });
+            (measured.parts[0] as { text: string }).text = "Measured signed base reasoning ".repeat(
+                2_200,
+            );
+            const rows = [s.user(), measured];
+            resolveCtxReduceAvailabilityFromMessages(s.sessionId, rows as never);
+            s.setUsage(48, measured.info.id);
+            await s.transform({}, { messages: structuredClone(rows) });
+            if (item === "tool output without a source ID") s.keepOnlySavedUsage();
+            const added = s.step({
+                heavy: true,
+                output:
+                    item === "signed reasoning"
+                        ? "Retain this result"
+                        : `Retain this result ${"Appended tool output ".repeat(2_400)}`,
+            });
+            if (item === "signed reasoning") {
+                (added.parts[0] as { text: string }).text = "Appended signed reasoning ".repeat(
+                    7_000,
+                );
+                rows.push(added, s.step({ heavy: true, output: "Retain this result" }));
+            } else {
+                rows.push(added);
+            }
+            expect(finalSize(rows)).toBeGreaterThan(deferredFitWindow);
+            copies.length = 0;
+            logs.mockClear();
+
+            const messages = structuredClone(rows);
+            await s.transform({}, { messages });
+            expect(copies[0]).toBe(true);
+            expect({
+                measured: logs.mock.calls.some((call) => measuredFinalWire.test(String(call[1]))),
+                retried: logs.mock.calls.some((call) =>
+                    String(call[1]).includes("origin=fit_retry"),
+                ),
+                fits: finalSize(messages) < deferredFitWindow,
+            }).toEqual({ measured: true, retried: true, fits: true });
+            expect(JSON.stringify(messages)).not.toContain("Measured signed base reasoning");
+            expect(JSON.stringify(messages)).not.toContain("Appended signed reasoning");
+            expect(JSON.stringify(messages)).toContain("Retain this result");
+        } finally {
+            logs.mockRestore();
+            limit.mockRestore();
+            s.cleanup();
+        }
+    }, 30_000);
+}
+
+it("a small held defer step takes one copy and does not size the final wire", async () => {
+    const s = session("small-deferred-append", deferredFitModel);
+    const clones = spyOn(hostServedRows, "cloneWithHiddenInfo");
+    const logs = spyOn(logger, "sessionLog");
+    try {
+        const measured = s.step({ heavy: true, output: "Measured result" });
+        const rows = [s.user(), measured];
+        resolveCtxReduceAvailabilityFromMessages(s.sessionId, rows as never);
+        s.setUsage(15, measured.info.id);
+        await s.transform({}, { messages: structuredClone(rows) });
+        rows.push(s.step({ heavy: true, output: "Small result" }));
+        clones.mockClear();
+        logs.mockClear();
+        await s.transform({}, { messages: structuredClone(rows) });
+        expect(clones).toHaveBeenCalledTimes(1);
+        expect(logs.mock.calls.some((call) => measuredFinalWire.test(String(call[1])))).toBe(false);
+    } finally {
+        logs.mockRestore();
         clones.mockRestore();
         s.cleanup();
     }
