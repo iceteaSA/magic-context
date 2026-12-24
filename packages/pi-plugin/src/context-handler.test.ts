@@ -910,7 +910,12 @@ describe("Pi pressure guards", () => {
 			expect(src).toContain(
 				"if (toolReclaimApplicationOpportunity && !emergencyDropEligible)",
 			);
-			expect(src).toContain("if (toolReclaimApplicationOpportunity) {");
+			expect(src).toMatch(
+				/if \(toolReclaimApplicationOpportunity && rideSignals\.subagentExecute\) \{ args\.sessionMeta\.toolReclaimWatermark = Math\.max\([^;]*advanceReclaimBookmark\(\)/,
+			);
+			expect(src).toContain(
+				"if (toolReclaimApplicationOpportunity && !rideSignals.subagentExecute) advanceReclaimBookmark();",
+			);
 			expect(src).toContain("recentSupersessionOwnerMessageIds");
 			expect(src).toContain("heuristicsResult.droppedStaleReduceCalls");
 			expect(src).toContain("buildSyntheticToolReclaimOps");
