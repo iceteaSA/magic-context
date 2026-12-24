@@ -238,3 +238,54 @@ test("Pi: unknown geometry must disable token distance", async () => {
 		db.close();
 	}
 }, 30000);
+
+test("Pi: a subagent's own rebuild drops a distant output in its first cut", async () => {
+	const session = "subagent-single-cut";
+	const dir = join(tmpdir(), "magic-context/age-reclaim-review/pi-subagent");
+	mkdirSync(dir, { recursive: true });
+	const db = createTestDb();
+	const fake = createFakePi();
+	registerPiContextHandler(fake.pi as never, {
+		db,
+		protectedTokens: 1000,
+		protectedTags: 1,
+		heuristics: {},
+	});
+	updateSessionMeta(db, session, { isSubagent: true });
+	const messages: unknown[] = [userMessage("one task", 1)];
+	for (const [index, [id, text]] of [
+		["old", "old result ".repeat(800)],
+		["bulk", "newer content ".repeat(40_000)],
+		["guard-1", "guard result ".repeat(800)],
+		["guard-2", "guard result ".repeat(800)],
+	].entries()) {
+		messages.push(
+			assistantToolCall(id, "bash", { command: id }, 2 + index * 2),
+			{ ...toolResultMessage(id, text, 3 + index * 2), toolName: "bash" },
+		);
+	}
+	const ctx = {
+		...fakeContext(
+			session,
+			dir,
+			messages.map((_, i) => `entry-${i}`),
+			messages as never,
+		),
+		model: { provider: "review", id: "review", contextWindow: 200_000 },
+		getContextUsage: () => ({
+			tokens: 140_000,
+			percent: 70,
+			contextWindow: 200_000,
+		}),
+	};
+	try {
+		await contextHandler(fake)({ messages } as never, ctx as never);
+		const status = (id: string) =>
+			getTagsBySession(db, session).find((tag) => tag.messageId === id)?.status;
+		expect(status("old")).toBe("dropped");
+		expect(status("bulk")).toBe("active");
+	} finally {
+		clearContextHandlerSession(session);
+		db.close();
+	}
+}, 30000);

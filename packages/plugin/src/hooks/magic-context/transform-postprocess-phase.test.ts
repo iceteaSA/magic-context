@@ -6983,11 +6983,9 @@ describe("executed m[0] hard-fold folds the execute pass in", () => {
         ]);
     });
 
-    it("OpenCode 1/2 distant outputs and edits survive one free rebuild, then reclaim at low usage", async () => {
+    function distantToolFixture(sessionId: string) {
         db = new Database(":memory:");
         initializeDatabase(db);
-        const sessionId = "ses-distance-edit";
-        materializeBaseline(sessionId);
         const tools = [
             makeToolMessage("old-edit"),
             makeToolMessage("new-edit"),
@@ -7036,33 +7034,59 @@ describe("executed m[0] hard-fold folds the execute pass in", () => {
         tail.forEach((message, index) => {
             insertTag(db, sessionId, message.info.id, "message", 50, index + 4);
         });
-        const pass = (bust: boolean) =>
+        const run = (overrides: Partial<Parameters<typeof runPostTransformPhase>[0]>) =>
             runPostTransformPhase(
                 basePostTransformArgs(db, sessionId, messages, {
                     tags: getActiveTagsBySession(db, sessionId),
                     targets,
                     contextUsage: { percentage: 2, inputTokens: 4000 },
                     usableWindow: 200_000,
-                    pendingMaterializationSessions: new Set(bust ? [sessionId] : []),
+                    ...overrides,
                 }),
             );
-        await pass(true);
-        expect(getOrCreateSessionMeta(db, sessionId).toolReclaimWatermark).toBe(3);
-        expect(
+        const statuses = () =>
             getTagsBySession(db, sessionId)
                 .slice(0, 3)
-                .map((tag) => tag.status),
-        ).toEqual(["active", "active", "active"]);
+                .map((tag) => tag.status);
+        return { messages, run, statuses };
+    }
+
+    it("OpenCode 1/2 distant outputs and edits survive one free rebuild, then reclaim at low usage", async () => {
+        const sessionId = "ses-distance-edit";
+        const { messages, run, statuses } = distantToolFixture(sessionId);
+        materializeBaseline(sessionId);
+        const pass = (bust: boolean) =>
+            run({ pendingMaterializationSessions: new Set(bust ? [sessionId] : []) });
+        await pass(true);
+        expect(getOrCreateSessionMeta(db, sessionId).toolReclaimWatermark).toBe(3);
+        expect(statuses()).toEqual(["active", "active", "active"]);
         const replay = JSON.stringify(messages);
         await pass(false);
         expect(JSON.stringify(messages)).toBe(replay);
         expect(getOrCreateSessionMeta(db, sessionId).toolReclaimWatermark).toBe(3);
         await pass(true);
-        expect(
-            getTagsBySession(db, sessionId)
-                .slice(0, 3)
-                .map((tag) => tag.status),
-        ).toEqual(["dropped", "active", "dropped"]);
+        expect(statuses()).toEqual(["dropped", "active", "dropped"]);
+    });
+
+    it("a subagent's own rebuild reclaims distant outputs in one cut", async () => {
+        const sessionId = "ses-distance-subagent";
+        const { messages, run, statuses } = distantToolFixture(sessionId);
+        const pass = (schedulerDecision: "execute" | "defer") =>
+            run({
+                fullFeatureMode: false,
+                schedulerDecision,
+                contextUsage: { percentage: 66, inputTokens: 132_000 },
+            });
+
+        await pass("execute");
+        expect(statuses()).toEqual(["dropped", "active", "dropped"]);
+        expect(getOrCreateSessionMeta(db, sessionId).toolReclaimWatermark).toBe(3);
+
+        const served = JSON.stringify(messages);
+        await pass("defer");
+        expect(JSON.stringify(messages)).toBe(served);
+        await pass("execute");
+        expect(JSON.stringify(messages)).toBe(served);
     });
 
     it("an idle expiry at low usage drains neither pending ops nor bookmarked age reclaim", async () => {
