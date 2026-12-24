@@ -90,6 +90,20 @@ describe("tail hygiene snapshots of many sessions", () => {
         ).toBe(0);
     });
 
+    it("still has the snapshot of each of 76 long sessions at its next request", () => {
+        const sessions = Array.from({ length: 76 }, (_, index) =>
+            session(`long-${index}`, `${index} `.padEnd(3_800_000, "one line of output\n")),
+        );
+        const baselines = sessions.map((current) => pass(current, undefined, true));
+        expect(
+            measuredAgain(() => {
+                sessions.forEach((current, index) => {
+                    pass(current, baselines[index], false);
+                });
+            }),
+        ).toBe(0);
+    }, 60_000);
+
     it("does not lose a session's snapshot to old snapshots of another session", () => {
         const quiet = session("quiet");
         const quietBaseline = pass(quiet, undefined, true);
