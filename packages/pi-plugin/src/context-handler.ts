@@ -13761,6 +13761,20 @@ async function runPipeline(args: RunPipelineArgs): Promise<RunPipelineResult> {
 	}
 
 	const toolReclaimApplicationOpportunity = isCacheBustingPass;
+	const advanceReclaimBookmark = () =>
+		advanceToolReclaimWatermarkByDistance(
+			args.db,
+			args.sessionId,
+			reclaimDistance,
+			args.reclaimUsableWindow ?? 0,
+		);
+	// A subagent's own rebuild must use the new bookmark to avoid a second cut.
+	if (toolReclaimApplicationOpportunity && rideSignals.subagentExecute) {
+		args.sessionMeta.toolReclaimWatermark = Math.max(
+			args.sessionMeta.toolReclaimWatermark ?? 0,
+			advanceReclaimBookmark(),
+		);
+	}
 	let autoReclaimTargetCount = 0;
 	let autoReclaimDidMutate = false;
 	if (toolReclaimApplicationOpportunity && !emergencyDropEligible) {
@@ -14060,14 +14074,8 @@ async function runPipeline(args: RunPipelineArgs): Promise<RunPipelineResult> {
 	// Recorded after the reclaim episode above: returning text reclaims nothing,
 	// but it does change bytes in front of any newer kept thinking.
 	for (const tag of restoredToolArcs) recordToolArcEdit(tag);
-	if (toolReclaimApplicationOpportunity) {
-		advanceToolReclaimWatermarkByDistance(
-			args.db,
-			args.sessionId,
-			reclaimDistance,
-			args.reclaimUsableWindow ?? 0,
-		);
-	}
+	if (toolReclaimApplicationOpportunity && !rideSignals.subagentExecute)
+		advanceReclaimBookmark();
 	if (autoReclaimTargetCount > 0) {
 		sessionLog(
 			args.sessionId,

@@ -4238,6 +4238,21 @@ export async function runPostTransformPhase(
             setEmergencyDropSample(args.db, args.sessionId, args.contextUsage.inputTokens);
         }
         const toolReclaimApplicationOpportunity = isCacheBustingPass;
+        const advanceReclaimBookmark = () => {
+            const maxTagNumber = advanceToolReclaimWatermarkByDistance(
+                args.db,
+                args.sessionId,
+                reclaimDistance,
+                args.usableWindow,
+            );
+            args.sessionMeta.toolReclaimWatermark = Math.max(
+                args.sessionMeta.toolReclaimWatermark ?? 0,
+                maxTagNumber,
+            );
+        };
+        // A subagent's own rebuild must use the new bookmark to avoid a second cut.
+        if (toolReclaimApplicationOpportunity && rideSignals.subagentExecute)
+            advanceReclaimBookmark();
         let autoReclaimTargetCount = 0;
         let autoReclaimDidMutate = false;
         if (toolReclaimApplicationOpportunity && !emergencyDropEligible) {
@@ -4356,21 +4371,9 @@ export async function runPostTransformPhase(
         }
         const tBatchFinalize = performance.now();
         args.batch?.finalize();
-        // Only outputs with three newer user turns or a quarter-window of newer
-        // content move the bookmark. Drops and edit compression above used the
-        // previous bookmark, so newly distant outputs survive this rebuild.
-        if (toolReclaimApplicationOpportunity) {
-            const maxTagNumber = advanceToolReclaimWatermarkByDistance(
-                args.db,
-                args.sessionId,
-                reclaimDistance,
-                args.usableWindow,
-            );
-            args.sessionMeta.toolReclaimWatermark = Math.max(
-                args.sessionMeta.toolReclaimWatermark ?? 0,
-                maxTagNumber,
-            );
-        }
+        // Other rebuilds keep newly distant outputs until the next cut.
+        if (toolReclaimApplicationOpportunity && !rideSignals.subagentExecute)
+            advanceReclaimBookmark();
         if (autoReclaimTargetCount > 0) {
             sessionLog(
                 args.sessionId,
