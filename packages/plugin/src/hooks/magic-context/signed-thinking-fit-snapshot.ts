@@ -1,5 +1,32 @@
 import { sessionLog } from "../../shared/logger";
+import { estimateMessageTokens } from "./final-wire-token-estimate";
 import { cloneWithHiddenInfo } from "./host-served-rows";
+import type { MessageLike } from "./tag-messages";
+
+export function signedFitAppendExceedsWindow(
+    input: readonly MessageLike[],
+    sourceMessageId: string | undefined,
+    lastInputTokens: number,
+    limit: number,
+): boolean {
+    if (!(lastInputTokens > 0 && limit > 0)) return false;
+    if (lastInputTokens > limit) return true;
+    // The measurement does not include its reply. Without its ID, count from
+    // the start because no measured prefix can be identified.
+    const source =
+        sourceMessageId === undefined
+            ? -1
+            : input.findIndex((message) => message.info.id === sourceMessageId);
+    let total = lastInputTokens;
+    for (let i = Math.max(0, source); i < input.length; i++) {
+        const message = input[i];
+        if (!message) continue;
+        const estimate = estimateMessageTokens(message, true);
+        total += estimate.conversation + estimate.toolCall;
+        if (total > limit) return true;
+    }
+    return false;
+}
 
 /**
  * The input the signed-thinking fit retry restarts a pass from.

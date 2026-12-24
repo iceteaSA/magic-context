@@ -268,7 +268,10 @@ import { forceBandConfirmed, heuristicsAlreadyRanThisTurn } from "./routine-clea
 import { createRustModeTransform, type RustModeModuleClient } from "./rust-mode-transform";
 import { sendStatusNotification } from "./send-session-notification";
 import { isAnthropicFamilyRoute, modelAcceptsEmptyContent } from "./sentinel";
-import { takeSignedThinkingFitSnapshot } from "./signed-thinking-fit-snapshot";
+import {
+    signedFitAppendExceedsWindow,
+    takeSignedThinkingFitSnapshot,
+} from "./signed-thinking-fit-snapshot";
 import {
     decideSignedThinkingHold,
     readingEndsHold,
@@ -604,6 +607,7 @@ export interface TransformDeps {
             updatedAt: number;
             lastResponseTime?: number;
             hasUsageTokens?: boolean;
+            sourceMessageId?: string;
         }
     >;
     db: ContextDatabase;
@@ -1813,6 +1817,7 @@ export function createTransform(deps: TransformDeps) {
             sessionId,
             contextUsagePassSnapshot(sessionMeta),
         );
+        const measuredUsage = contextUsageEarly;
         const providerReadingMissing =
             !(contextUsageEarly.inputTokens > 0) && !(contextUsageEarly.percentage > 0);
 
@@ -2307,6 +2312,9 @@ export function createTransform(deps: TransformDeps) {
             activeAnthropicThinkingTurn: activeThinkingTurn,
             compactionOff,
         });
+        const fitUsage = originalForThinkingFit && deps.contextUsageMap.get(sessionId);
+        const usageSourceMessageId =
+            fitUsage && fitUsage.usage === measuredUsage ? fitUsage.sourceMessageId : undefined;
         // The provider refused the last request for its size, so this pass knows
         // how much has to go. Drop old tool output first and wait for the
         // historian only if that is not enough. The pass edits the messages in
@@ -4425,7 +4433,15 @@ export function createTransform(deps: TransformDeps) {
                 finalWireEstimate ??
                 (emergencyUsagePercentage >= 95 ||
                 schedulerDecision === "execute" ||
-                signedFitPreviouslyRefused
+                signedFitPreviouslyRefused ||
+                (activeThinkingPrefixHold &&
+                    originalForThinkingFit !== null &&
+                    signedFitAppendExceedsWindow(
+                        originalForThinkingFit,
+                        usageSourceMessageId,
+                        measuredUsage.inputTokens,
+                        boundaryContextLimit,
+                    ))
                     ? finalWireUsage.estimate(
                           sessionId,
                           {

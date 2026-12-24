@@ -2518,6 +2518,7 @@ async function setupContext(
                     persistV2UsageReading({
                         db: usageDb,
                         sessionID: draft.sessionID,
+                        sourceMessageId: latest?.id,
                         draftModel: draft.model,
                         reading,
                         contextUsageMap: usage,
